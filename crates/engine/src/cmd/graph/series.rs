@@ -1205,6 +1205,43 @@ pub(crate) fn capture_label_anti_alias(doc: &mut Document, ids: &[NodeId], metho
     changed
 }
 
+/// Apply the infographic chart's label styles by graph role, including numeric category labels.
+/// Store them in the graph spec so the next data or preset regeneration keeps the same appearance.
+pub(crate) fn apply_infographic_label_styles(s: &mut Session, graph: NodeId, bold_categories: bool, hide_values: bool) -> Result<()> {
+    s.edit("Infographic Labels", |doc, _sel| {
+        let Some(node) = doc.node(graph) else { return Ok(()) };
+        let Some(spec) = node.extras().graph.as_deref() else { return Ok(()) };
+        let ids = own_labels(node, spec);
+        for (id, role) in ids {
+            match role {
+                Role::Category => {
+                    capture_label_styles(doc, &[id], &|style| {
+                        if bold_categories {
+                            if style.font_style.eq_ignore_ascii_case("Regular") || style.font_style.is_empty() {
+                                style.font_style = "Bold".into();
+                            }
+                            style.font_axes.insert("wght".into(), 700.0);
+                        } else {
+                            if style.font_style.eq_ignore_ascii_case("Bold") {
+                                style.font_style = "Regular".into();
+                            }
+                            style.font_axes.insert("wght".into(), 400.0);
+                        }
+                    });
+                }
+                Role::Value => {
+                    if let Some(node) = doc.node_mut(id).filter(|n| matches!(n.kind, NodeKind::Text(_))) {
+                        node.opacity = if hide_values { 0.0 } else { 1.0 };
+                    }
+                    capture_label_object_opacity(doc, &[id]);
+                }
+                Role::Legend => {}
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Keep a formatting change made to graph labels `ids` (Character or Appearance, on the whole graph or on labels
 /// picked with Group Selection) for every label of their kind: `change` is applied to the kind's kept style (or
 /// the default one), so the labels look the same when the graph is drawn again. Called inside the same edit, so

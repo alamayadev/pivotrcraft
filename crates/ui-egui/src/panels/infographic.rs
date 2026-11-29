@@ -51,7 +51,7 @@ impl Default for PanelState {
             source_note: "Source: Internal data".to_string(),
             template_idx: 0,
             preset_idx: 0,
-            highlight_idx: 2,
+            highlight_idx: 0,
             tint: String::new(),
             scale: 1.0,
             object_filter: String::new(),

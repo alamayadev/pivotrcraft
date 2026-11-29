@@ -1,10 +1,29 @@
 //! Infographic command integration tests (MVP).
 
 use serde_json::json;
+use vectorcraft_doc::{NodeId, NodeKind};
 use vectorcraft_engine::Session;
 
-fn id(v: &serde_json::Value) -> u64 {
-    v["id"].as_u64().or_else(|| v["graphNodeId"].as_u64()).unwrap()
+fn axes_labels(s: &Session, graph: u64) -> Option<Vec<(String, f32)>> {
+    Some(
+        s.doc().ok()?
+            .doc
+            .node(NodeId(graph))?
+            .children()?
+            .iter()
+            .find(|n| n.name.as_deref() == Some("Axes"))?
+            .children()?
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Text(t) => Some((t.plain_text(), n.opacity)),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+fn id(v: &serde_json::Value) -> Option<u64> {
+    v["id"].as_u64().or_else(|| v["graphNodeId"].as_u64())
 }
 
 #[test]
@@ -39,7 +58,7 @@ fn create_chart_adds_metadata_and_graph() {
             }),
         )
         .unwrap();
-    let gid = id(&r);
+    let gid = id(&r).unwrap();
     assert!(gid > 0);
     let listed = s.execute("infographic.listCharts", &json!({})).unwrap();
     assert_eq!(listed["charts"].as_array().unwrap().len(), 1);
@@ -151,6 +170,67 @@ fn update_chart_is_single_regen_path_and_no_mutation_on_invalid() {
     assert_eq!(removed["removed"], true);
     let after_remove = s.execute("infographic.listCharts", &json!({})).unwrap();
     assert_eq!(after_remove["charts"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn switching_to_plain_bars_removes_the_previous_column_design() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 800, "height": 600})).unwrap();
+    let created = s
+        .execute(
+            "infographic.createChart",
+            &json!({
+                "csv":"Month,Sales\nJan,10\nFeb,20\n",
+                "mapping":{"category":"Month","values":["Sales"]},
+                "preset":"bar-building"
+            }),
+        )
+        .unwrap();
+    let graph = id(&created).unwrap();
+    assert_eq!(s.execute("graph.column", &json!({"id": graph})).unwrap()["design"], "Infographic Building");
+
+    s.execute("infographic.updateChart", &json!({"chartId": created["chartId"], "preset": "bar-arrow-highlight", "highlight": {"mode": "none"}}))
+        .unwrap();
+    let column = s.execute("graph.column", &json!({"id": graph})).unwrap();
+    assert!(column["design"].is_null());
+    assert_eq!(column["columnType"], "vertical");
+}
+
+#[test]
+fn hidden_y_axis_preserves_numeric_category_labels_across_updates() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 800, "height": 600})).unwrap();
+    let created = s
+        .execute(
+            "infographic.createChart",
+            &json!({
+                "csv":"Year,Sales\n2024,10\n2025,20\n",
+                "mapping":{"category":"Year","values":["Sales"]},
+                "axis":{"y":"hidden","xLabelStyle":"bold"}
+            }),
+        )
+        .unwrap();
+    let graph = id(&created).unwrap();
+    let labels = axes_labels(&s, graph).unwrap();
+    assert!(labels.iter().filter(|(_, opacity)| *opacity == 0.0).count() > 0);
+    assert!(labels.iter().any(|(text, opacity)| text == "2024" && *opacity > 0.0));
+    assert!(labels.iter().any(|(text, opacity)| text == "2025" && *opacity > 0.0));
+
+    s.execute(
+        "infographic.updateChart",
+        &json!({
+            "chartId": created["chartId"],
+            "csv":"Year,Sales\n2024,30\n2025,40\n2026,50\n",
+            "mapping":{"category":"Year","values":["Sales"]}
+        }),
+    )
+    .unwrap();
+    let labels = axes_labels(&s, graph).unwrap();
+    assert!(labels.iter().filter(|(_, opacity)| *opacity == 0.0).count() > 0);
+    assert!(labels.iter().any(|(text, opacity)| text == "2026" && *opacity > 0.0));
+
+    s.execute("infographic.updateChart", &json!({"chartId": created["chartId"], "axis": {"y": "minimal"}})).unwrap();
+    assert!(axes_labels(&s, graph).unwrap().iter().all(|(_, opacity)| *opacity > 0.0));
 }
 
 #[test]

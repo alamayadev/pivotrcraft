@@ -524,7 +524,7 @@ fn aggregate(vals: &[f64], agg: Aggregation) -> Option<f64> {
         return None;
     }
     Some(match agg {
-        Aggregation::NoneAgg => *vals.last().unwrap(),
+        Aggregation::NoneAgg => vals[vals.len() - 1],
         Aggregation::Sum => vals.iter().sum(),
         Aggregation::Avg => vals.iter().sum::<f64>() / vals.len() as f64,
         Aggregation::Count => vals.len() as f64,
@@ -534,28 +534,30 @@ fn aggregate(vals: &[f64], agg: Aggregation) -> Option<f64> {
 }
 
 fn to_graph_csv(data: &NormalizedData) -> String {
-    let mut out = String::new();
-    out.push_str("Category");
-    for s in &data.series {
-        out.push(',');
-        out.push_str(&csv_escape(s));
-    }
+    // `GraphSpec::to_csv`'s field rule, so a numeric or blank category stays a label (an unquoted
+    // "2024" reads as a value and leaves the graph with no categories).
+    let field = |c: &str, always: bool| {
+        let special = c.contains([',', '\t', '"', '\n', '\r']) || c != c.trim();
+        if special || (always && (c.trim().is_empty() || c.trim().parse::<f64>().is_ok())) {
+            format!("\"{}\"", c.replace('"', "\"\""))
+        } else {
+            c.to_string()
+        }
+    };
+    let mut out = String::from(",");
+    out.push_str(&data.series.iter().map(|s| field(s, false)).collect::<Vec<_>>().join(","));
     out.push('\n');
     for (ci, cat) in data.categories.iter().enumerate() {
-        out.push_str(&csv_escape(cat));
+        out.push_str(&field(cat, true));
         for si in 0..data.series.len() {
             out.push(',');
             if let Some(v) = data.rows.get(ci).and_then(|r| r.get(si)).copied().flatten() {
-                out.push_str(&format!("{}", v));
+                out.push_str(&v.to_string());
             }
         }
         out.push('\n');
     }
     out
-}
-
-fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
 }
 
 fn apply_chart_style(s: &mut crate::Session, graph_id: u64, opts: &ChartOptions, normalized: &NormalizedData, cmd: &str) -> crate::Result<Vec<u64>> {
@@ -570,18 +572,18 @@ fn apply_chart_style(s: &mut crate::Session, graph_id: u64, opts: &ChartOptions,
     });
     s.execute("graph.setType", &set_type)?;
 
-    if opts.x_label_style == "bold" {
-        let _ = apply_bold_category_labels(s, graph_id);
-    }
-
     match opts.preset.as_str() {
         "bar-building" => apply_column_design_preset(s, graph_id, "Infographic Building", build_building_design_art)?,
         "bar-isometric-blue" => apply_column_design_preset(s, graph_id, "Infographic Isometric Blue", build_isometric_blue_design_art)?,
         "bar-stepped-ribbon" => apply_column_design_preset(s, graph_id, "Infographic Stepped Ribbon", build_stepped_ribbon_design_art)?,
         "bar-decline-green-blue" => apply_column_design_preset(s, graph_id, "Infographic Green Blue", build_green_blue_design_art)?,
         "bar-isometric-orange" => apply_column_design_preset(s, graph_id, "Infographic Isometric Orange", build_isometric_orange_design_art)?,
+        "bar-arrow-highlight" => {
+            s.execute("graph.column", &json!({"id": graph_id, "design": null}))?;
+        }
         _ => {}
     }
+    crate::cmd::graph::apply_infographic_label_styles(s, NodeId(graph_id), opts.x_label_style == "bold", opts.y_axis == "hidden")?;
 
     let mut overlay_ids = Vec::new();
     if opts.preset == "bar-arrow-highlight" && opts.highlight_mode != "none" {
@@ -590,45 +592,6 @@ fn apply_chart_style(s: &mut crate::Session, graph_id: u64, opts: &ChartOptions,
         }
     }
     Ok(overlay_ids)
-}
-
-fn apply_bold_category_labels(s: &mut crate::Session, graph_id: u64) -> crate::Result<()> {
-    let root = NodeId(graph_id);
-    s.edit("Infographic Labels", |doc, _sel| {
-        let Some(node) = doc.node(root).cloned() else {
-            return Ok(());
-        };
-        let mut stack = vec![node];
-        let mut ids = Vec::new();
-        while let Some(n) = stack.pop() {
-            if let vectorcraft_doc::NodeKind::Text(t) = &n.kind {
-                let content = t.plain_text();
-                // Heuristic: category labels are not numeric and not series labels in legend; graph text roles are not exposed directly.
-                if !content.trim().is_empty() && parse_number(content.trim()).is_none() {
-                    ids.push(n.id);
-                }
-            }
-            if let Some(ch) = n.children() {
-                for c in ch.iter().rev() {
-                    stack.push(c.as_ref().clone());
-                }
-            }
-        }
-        for id in ids {
-            if let Some(n) = doc.node_mut(id) {
-                if let vectorcraft_doc::NodeKind::Text(t) = &mut n.kind {
-                    for r in &mut t.runs {
-                        if r.style.font_style.eq_ignore_ascii_case("Regular") || r.style.font_style.is_empty() {
-                            r.style.font_style = "Bold".into();
-                        }
-                        r.style.font_axes.insert("wght".into(), 700.0);
-                    }
-                }
-            }
-        }
-        Ok(())
-    })?;
-    Ok(())
 }
 
 fn apply_arrow_highlight(
